@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import logging
-
+from aiohikvision import BadCredentials, HikvisionError
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
-from .const import CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL
 from .coordinator import IntercomCoordinator
-
-_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.CAMERA,
@@ -25,11 +22,23 @@ type HikvisionConfigEntry = ConfigEntry[IntercomCoordinator]
 
 async def async_setup_entry(hass: HomeAssistant, entry: HikvisionConfigEntry) -> bool:
     """Set up Hikvision Intercom from a config entry."""
-    bridge_url = entry.data.get(CONF_BRIDGE_URL, DEFAULT_BRIDGE_URL)
-    coordinator = IntercomCoordinator(hass, entry, bridge_url)
+    coordinator = IntercomCoordinator(hass, entry)
+    try:
+        await coordinator.async_start()
+    except BadCredentials as err:
+        # Not retried: a few refused logins lock the account on the device.
+        raise ConfigEntryError("The door station refused the account") from err
+    except HikvisionError as err:
+        raise ConfigEntryNotReady(f"The door station does not answer: {err}") from err
     entry.runtime_data = coordinator
 
-    await coordinator.async_start()
+    async def _async_log_out(_event: Event) -> None:
+        """End the session, which the device would otherwise keep for a while."""
+        await coordinator.async_stop()
+
+    entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_log_out)
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True

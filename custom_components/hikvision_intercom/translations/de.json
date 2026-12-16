@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Hikvision Türsprechanlage",
-        "description": "Verbinde deine Hikvision 2-Draht-Türstation. Das SDK-Bridge-Add-on muss installiert sein, um Klingel-Ereignisse zu empfangen und die Tür zu steuern.",
+        "description": "Verbinde deine Hikvision 2-Draht-Türstation.",
         "data": {
           "host": "IP-Adresse der Türstation",
           "name": "Name",
@@ -11,13 +11,15 @@
           "password": "Passwort",
           "sdk_port": "SDK-Port",
           "rtsp_port": "RTSP-Port",
-          "bridge_url": "SDK-Bridge-URL",
           "door_count": "Anzahl Tür-Relais"
         }
       }
     },
     "error": {
-      "cannot_connect_device": "Türstation über den SDK-Port nicht erreichbar. Prüfe IP und ob Port 8000 offen ist."
+      "cannot_connect_device": "Türstation über den SDK-Port nicht erreichbar. Prüfe IP und ob Port 8000 offen ist.",
+      "invalid_auth": "Die Türstation hat Benutzername oder Passwort abgelehnt.",
+      "locked_out": "Die Türstation hat das Konto nach zu vielen fehlgeschlagenen Anmeldungen gesperrt. Warte, bis die Sperre endet, und versuche es erneut.",
+      "refused": "Die Türstation hat geantwortet, aber die Verbindung abgelehnt. Der Grund steht im Protokoll."
     },
     "abort": {
       "already_configured": "Diese Türstation ist bereits eingerichtet."

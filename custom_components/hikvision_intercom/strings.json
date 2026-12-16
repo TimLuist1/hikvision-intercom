@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Hikvision Intercom",
-        "description": "Connect your Hikvision 2-wire door station. The SDK bridge add-on must be installed to receive ring events and control the door.",
+        "description": "Connect your Hikvision 2-wire door station.",
         "data": {
           "host": "Door station IP address",
           "name": "Name",
@@ -11,13 +11,15 @@
           "password": "Password",
           "sdk_port": "SDK port",
           "rtsp_port": "RTSP port",
-          "bridge_url": "SDK bridge URL",
           "door_count": "Number of door relays"
         }
       }
     },
     "error": {
-      "cannot_connect_device": "Could not reach the door station on the SDK port. Check IP and that port 8000 is open."
+      "cannot_connect_device": "Could not reach the door station on the SDK port. Check IP and that port 8000 is open.",
+      "invalid_auth": "The door station refused the username or password.",
+      "locked_out": "The door station locked the account after too many failed logins. Wait for it to unlock, then try again.",
+      "refused": "The door station answered, but refused the connection. See the log for the reason."
     },
     "abort": {
       "already_configured": "This door station is already configured."

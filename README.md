@@ -12,52 +12,55 @@ It gives you, on a wall tablet or anywhere in HA:
 - ☎️ **Answer / reject / hang up** the call
 - 🎙️ **Two-way talk** *(in progress — see roadmap)*
 
-## Why two parts?
+## How it works
 
-The door station speaks a proprietary binary protocol on port `8000`
-(`HCNetSDK`). That SDK is a **glibc** shared library and cannot run inside the
-Alpine/musl Home Assistant Core container. So the project is split:
+These stations speak only Hikvision's SDK protocol, on port `8000`.
+[aiohikvision](https://github.com/webysther/aio-hikvision) speaks it in Python, so the
+integration talks to the door station itself: no add-on, no SDK libraries, and
+any CPU Home Assistant runs on.
 
 ```
-Home Assistant
-├─ custom_component  hikvision_intercom   (HACS)   ── the entities & UI
-│      camera · binary_sensor · lock · button · config_flow
-│                         │  WebSocket / HTTP (local)
-└─ add-on  Hikvision SDK Bridge  (glibc + HCNetSDK) ── the "motor"
-       login · alarm/event stream · callSignal · door unlock · (voice)
-                                 │  port 8000 (SDK) + 554 (RTSP)
-                          ┌──────┴───────┐
-                          │  Door station │  192.168.x.x
-                          └───────────────┘
+┌─ Home Assistant ────────────────────────────────────────┐
+│  custom_components/hikvision_intercom  (pure Python)     │
+│  camera · binary_sensor · button · lock                  │
+└───────────────┬──────────────────────────────────────────┘
+                │  port 8000 (alarms, ISAPI) + 554 (RTSP)
+         ┌──────┴───────┐
+         │ Door station │  192.168.x.x
+         └──────────────┘
 ```
 
-The integration talks to the bridge over a small **local WebSocket API** — no
-cloud, no MQTT broker required.
+Everything stays on your network: no cloud, no MQTT broker.
 
 ## Install
 
-### 1. The SDK Bridge add-on
-1. Home Assistant → **Settings → Add-ons → Add-on Store → ⋮ → Repositories**
-   and add `https://github.com/TimLuist1/hikvision-intercom`.
-2. Provide the Hikvision **Device Network SDK (Linux)** libraries (they are not
-   redistributable, so you fetch them once):
-   ```bash
-   cd hikvision_sdk_bridge
-   ./get-sdk.sh ~/Downloads/CH-HCNetSDK*Linux64*.zip   # amd64 HA host
-   ```
-   Download the SDK from
-   <https://www.hikvision.com/en/support/download/sdk/> → *Device Network SDK*.
-3. Install & start the **Hikvision SDK Bridge** add-on. It listens on
-   `:8199` on the HA host.
+Needs Home Assistant 2025.2 or newer.
 
-### 2. The integration (HACS)
-1. HACS → **Custom repositories** → add the same URL, category *Integration*.
+1. HACS → **Custom repositories** → add
+   `https://github.com/TimLuist1/hikvision-intercom`, category *Integration*.
 2. Install **Hikvision Intercom (2-Wire)**, restart HA.
 3. **Settings → Devices → Add Integration → Hikvision Intercom** and enter:
    - Door station IP (e.g. `192.168.0.38`), username, password
    - SDK port `8000`, RTSP port `554`
-   - Bridge URL (default `http://homeassistant.local:8199`)
    - Number of door relays
+
+### Coming from 0.1.0
+
+Update the integration and restart HA: your entry, entities and automations stay
+as they are. Then uninstall the **Hikvision SDK Bridge** add-on and remove this
+repository from the add-on store.
+
+## Troubleshooting
+
+Firmwares label their events differently. If a ring or an unlock does not show
+up, turn on the debug log, ring once, and open an issue with the lines that say
+`Alarm without an entity`:
+
+```yaml
+logger:
+  logs:
+    custom_components.hikvision_intercom: debug
+```
 
 ## Entities
 
@@ -96,22 +99,20 @@ APK. Key findings that shaped the design:
 - Open ports: `554` RTSP · `5060/udp` SIP(YATE) · `8000` SDK · `8102` · `8200/9010/9020` private · `6666`. **No HTTP/ISAPI (80/443 closed).**
 - Video: RTSP `Streaming/Channels/101` = H.264 1080p + G.711µ.
 - Unlock: `PUT /ISAPI/AccessControl/RemoteControl/door/<id>` with
-  `<RemoteControlDoor><cmd>open</cmd></RemoteControlDoor>` — tunnelled via
-  `NET_DVR_STDXMLConfig`.
+  `<RemoteControlDoor><cmd>open</cmd></RemoteControlDoor>` — tunnelled through
+  port 8000.
 - Call control: `/ISAPI/VideoIntercom/callSignal` + `callerInfo`.
-- Ring/motion/door events: `NET_DVR_SetupAlarmChan` + message callback.
+- Ring/motion/door events: the alarm channel of port 8000.
 - The app uses `HCNetSDK` via JNA — confirming the SDK path.
 
 See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the detailed notes.
 
 ## Roadmap
 
-- [ ] Two-way audio (SDK `NET_DVR_StartVoiceCom`) exposed via WebRTC/go2rtc
+- [ ] Two-way audio (the voice channel of port 8000) exposed via WebRTC/go2rtc
 - [ ] `callerInfo` → who is calling (which door/unit)
-- [ ] Prebuilt add-on images (no local SDK download)
 - [ ] Calibrated event-type map per firmware
 
 ## Disclaimer
 
-For use with your own devices. The bundled Hikvision SDK is proprietary to
-Hikvision. Not affiliated with Hikvision.
+For use with your own devices. Not affiliated with Hikvision.

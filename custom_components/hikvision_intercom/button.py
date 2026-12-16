@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from collections.abc import Callable, Coroutine
-from typing import Any
+from collections.abc import Awaitable, Callable
 
+from aiohikvision import HikvisionError
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HikvisionConfigEntry
-from .const import CMD_ANSWER, CMD_HANGUP, CMD_REBOOT, CMD_REJECT, CONF_HOST
+from .const import CONF_HOST
 from .coordinator import IntercomCoordinator
 from .entity import HikvisionIntercomEntity
 
@@ -24,7 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 class IntercomButtonDescription(ButtonEntityDescription):
     """Describes an intercom button."""
 
-    command: str
+    press_fn: Callable[[IntercomCoordinator], Awaitable[None]]
 
 
 BUTTONS: tuple[IntercomButtonDescription, ...] = (
@@ -32,25 +32,25 @@ BUTTONS: tuple[IntercomButtonDescription, ...] = (
         key="answer",
         translation_key="answer",
         icon="mdi:phone",
-        command=CMD_ANSWER,
+        press_fn=IntercomCoordinator.async_answer,
     ),
     IntercomButtonDescription(
         key="reject",
         translation_key="reject",
         icon="mdi:phone-hangup",
-        command=CMD_REJECT,
+        press_fn=IntercomCoordinator.async_reject,
     ),
     IntercomButtonDescription(
         key="hangup",
         translation_key="hangup",
         icon="mdi:phone-off",
-        command=CMD_HANGUP,
+        press_fn=IntercomCoordinator.async_hangup,
     ),
     IntercomButtonDescription(
         key="reboot",
         translation_key="reboot",
         icon="mdi:restart",
-        command=CMD_REBOOT,
+        press_fn=IntercomCoordinator.async_reboot,
         entity_registry_enabled_default=False,
     ),
 )
@@ -83,14 +83,8 @@ class IntercomButton(HikvisionIntercomEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         try:
-            result = await self.coordinator.async_command(
-                self.entity_description.command
-            )
-        except (ConnectionError, TimeoutError) as err:
+            await self.entity_description.press_fn(self.coordinator)
+        except HikvisionError as err:
             raise HomeAssistantError(
-                f"SDK bridge not reachable: {err}"
+                f"command failed on the intercom: {err}"
             ) from err
-        if not result.get("ok", False):
-            raise HomeAssistantError(
-                result.get("error", "command failed on the intercom")
-            )
