@@ -12,15 +12,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HikvisionConfigEntry
-from .const import (
-    CALL_ENDED,
-    CALL_IDLE,
-    CALL_ONCALL,
-    CALL_RINGING,
-    CONF_HOST,
-    RING_TIMEOUT,
-    SIGNAL_EVENT,
-)
+from .const import CONF_HOST, RING_TIMEOUT, SIGNAL_EVENT
 from .coordinator import IntercomCoordinator
 from .entity import HikvisionIntercomEntity
 
@@ -95,14 +87,11 @@ class RingingBinarySensor(_EventBinarySensor):
         if event == "ring":
             self._attr_is_on = True
             self._pulse_off(RING_TIMEOUT)
-        elif event == "call_status":
-            status = data.get("status")
-            self._attr_is_on = status == CALL_RINGING
-            if status in (CALL_ENDED, CALL_IDLE, CALL_ONCALL) and self._cancel_off:
+        elif event == "dismiss":
+            self._attr_is_on = False
+            if self._cancel_off:
                 self._cancel_off()
                 self._cancel_off = None
-        elif event in ("dismiss",):
-            self._attr_is_on = False
         else:
             return
         self.async_write_ha_state()

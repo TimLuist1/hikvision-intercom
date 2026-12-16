@@ -15,7 +15,8 @@ device at `192.168.0.38`.
 | 8200 / 9010 / 9020 | TCP | Private video-intercom protocol (XML frames, MD5-signed) |
 
 **Ports 80 and 443 are closed** — there is no HTTP/ISAPI web server. Every
-control path therefore has to go through the SDK on 8000.
+control path therefore has to go through the SDK's protocol on 8000, which
+aiohikvision speaks.
 
 ## Video (works without the SDK)
 
@@ -70,5 +71,6 @@ Alarm callback commands seen / expected:
 - `0x1132` `COMM_ALARM_VIDEO_INTERCOM` / `0x1133` event → fixed structs; first
   byte after `dwSize` is the type.
 
-Exact numeric types vary by firmware; the bridge logs raw callbacks at
-`debug` so the map can be tightened per device.
+aiohikvision reads both, and `custom_components/hikvision_intercom/events.py` maps
+them to the entities. Types vary by firmware: the integration names at `debug` the
+alarms it has no entity for, so the map can be tightened per device.

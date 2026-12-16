@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from aiohikvision import HikvisionError
 from homeassistant.components.lock import LockEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -13,7 +14,6 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HikvisionConfigEntry
 from .const import (
-    CMD_UNLOCK,
     CONF_DOOR_COUNT,
     CONF_HOST,
     DEFAULT_DOOR_COUNT,
@@ -75,15 +75,11 @@ class DoorLock(HikvisionIntercomEntity, LockEntity):
     async def async_unlock(self, **kwargs) -> None:
         """Trigger the door opener."""
         try:
-            result = await self.coordinator.async_command(
-                CMD_UNLOCK, door=self._door_id
-            )
-        except (ConnectionError, TimeoutError) as err:
-            raise HomeAssistantError(f"SDK bridge not reachable: {err}") from err
-        if not result.get("ok", False):
+            await self.coordinator.async_unlock(self._door_id)
+        except HikvisionError as err:
             raise HomeAssistantError(
-                result.get("error", "door unlock failed on the intercom")
-            )
+                f"door unlock failed on the intercom: {err}"
+            ) from err
         self._show_unlocked()
 
     async def async_lock(self, **kwargs) -> None:

@@ -1,126 +1,145 @@
-"""Coordinator: persistent WebSocket link to the SDK bridge add-on.
+"""Coordinator: the session with the door station, on its port 8000.
 
-The bridge (a glibc add-on running the Hikvision HCNetSDK) does the heavy
-lifting on port 8000: login, alarm/event stream, callSignal, door unlock and
-two-way audio. This coordinator keeps a push connection open, forwards events
-to entities via the dispatcher, and sends commands back.
+aiohikvision speaks the protocol of that port in Python, so Home Assistant talks to
+the door station itself. This coordinator keeps the alarm channel open, forwards its
+events to the entities via the dispatcher, and sends the commands.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import aiohttp
+from aiohikvision import BadCredentials, HikvisionClient, HikvisionError
+from aiohikvision.device import Device
+from aiohikvision.sdk.alarms import PortAlarm
+from aiohikvision.services.intercom import Intercom
+from aiohikvision.services.intercom.indoor import Indoor
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
-    CMD_STATUS,
+    CONF_HOST,
+    CONF_PASSWORD,
+    CONF_SDK_PORT,
+    CONF_USERNAME,
     DOMAIN,
     SIGNAL_CONNECTION,
     SIGNAL_EVENT,
 )
+from .events import describe, event_of
 
 _LOGGER = logging.getLogger(__name__)
 
 RECONNECT_MIN = 2
 RECONNECT_MAX = 30
 
+# Some firmwares send alarms of hours ago among the new ones. Those stamped earlier
+# than this before the channel opened are left out: nobody is at the door anymore.
+REPLAY_TOLERANCE = timedelta(seconds=5)
+
 
 class IntercomCoordinator:
-    """Owns the WebSocket connection to the bridge for one intercom device."""
+    """Owns the session with one intercom device."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, bridge_url: str) -> None:
+    device: Device
+    """The door station, once async_start logged in."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
-        self._bridge_url = bridge_url.rstrip("/")
-        self._session: aiohttp.ClientSession = async_get_clientsession(hass)
-        self._ws: aiohttp.ClientWebSocketResponse | None = None
-        self._task: asyncio.Task | None = None
-        self._closing = False
-        self._req_id = 0
-        self._pending: dict[int, asyncio.Future] = {}
         self.connected = False
-        # Last known state, refreshed from bridge "status" and live events.
-        self.data: dict[str, Any] = {
-            "call_status": "idle",
-            "device": {},
-        }
+        self._client = HikvisionClient(async_get_clientsession(hass))
+        self._task: asyncio.Task | None = None
 
     # ---- lifecycle -------------------------------------------------------
 
     async def async_start(self) -> None:
-        """Start the background connection loop."""
-        self._closing = False
+        """Log in, and listen in the background; raises HikvisionError."""
+        data = self.entry.data
+        self.device = await self._client.connect(
+            data[CONF_HOST],
+            data[CONF_USERNAME],
+            data[CONF_PASSWORD],
+            port=data[CONF_SDK_PORT],
+            sdk=True,
+        )
+        # Made here, not taken from the device: kits differ in which of the two their
+        # capabilities show, and a command the device lacks raises by itself.
+        self._intercom = Intercom(self.device.link, self.device.behaviours)
+        self._call = Indoor(self.device.link)
         self._task = self.entry.async_create_background_task(
-            self.hass, self._run(), name=f"{DOMAIN}_ws_{self.entry.entry_id}"
+            self.hass, self._run(), name=f"{DOMAIN}_alarms_{self.entry.entry_id}"
         )
 
     async def async_stop(self) -> None:
-        """Tear down the connection."""
-        self._closing = True
-        if self._ws is not None and not self._ws.closed:
-            await self._ws.close()
+        """Stop listening, and end the session on the device."""
         if self._task:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
+            self._task = None
+        await self._client.close()
 
-    @property
-    def ws_url(self) -> str:
-        base = self._bridge_url.replace("http://", "ws://").replace("https://", "wss://")
-        return f"{base}/ws"
-
-    # ---- connection loop -------------------------------------------------
+    # ---- alarm channel ---------------------------------------------------
 
     async def _run(self) -> None:
         delay = RECONNECT_MIN
-        while not self._closing:
+        while True:
             try:
-                _LOGGER.debug("Connecting to bridge %s", self.ws_url)
-                async with self._session.ws_connect(
-                    self.ws_url, heartbeat=20, timeout=aiohttp.ClientTimeout(total=10)
-                ) as ws:
-                    self._ws = ws
+                clock_ahead = await self._read_clock_ahead()
+                async with self._intercom.alarms() as alarms:
+                    opened = datetime.now(UTC)
                     self._set_connected(True)
                     delay = RECONNECT_MIN
-                    # Ask the bridge to bind/login to our device and send status.
-                    await self._send_raw(
-                        {
-                            "type": "bind",
-                            "host": self.entry.data.get("host"),
-                            "sdk_port": self.entry.data.get("sdk_port"),
-                            "username": self.entry.data.get("username"),
-                            "password": self.entry.data.get("password"),
-                        }
-                    )
-                    await self.async_command(CMD_STATUS)
-                    async for msg in ws:
-                        if msg.type == aiohttp.WSMsgType.TEXT:
-                            self._handle_message(msg.json())
-                        elif msg.type in (
-                            aiohttp.WSMsgType.CLOSED,
-                            aiohttp.WSMsgType.ERROR,
-                        ):
-                            break
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as err:
-                _LOGGER.debug("Bridge connection error: %s", err)
+                    async for alarm in alarms:
+                        self._handle_alarm(alarm, opened, clock_ahead)
+            except BadCredentials as err:
+                # Trying again would lock the account on the device.
+                _LOGGER.error(
+                    "The door station refused the account (%s); reload the integration "
+                    "once it is fixed",
+                    err,
+                )
+                return
+            except HikvisionError as err:
+                _LOGGER.debug("Alarm channel error: %s", err)
             finally:
-                self._ws = None
                 self._set_connected(False)
-                self._fail_pending(ConnectionError("bridge disconnected"))
 
-            if self._closing:
-                break
             await asyncio.sleep(delay)
             delay = min(delay * 2, RECONNECT_MAX)
+
+    async def _read_clock_ahead(self) -> timedelta | None:
+        """Return how far the clock of the alarms is ahead of UTC; None when unknown.
+
+        The alarms carry the device's local time without a zone, read as UTC.
+        """
+        clock = await self.device.system.clock()
+        if clock is None or clock.local_time is None:
+            return None
+        return clock.local_time.replace(tzinfo=UTC) - datetime.now(UTC)
+
+    @callback
+    def _handle_alarm(
+        self, alarm: PortAlarm, opened: datetime, clock_ahead: timedelta | None
+    ) -> None:
+        event = event_of(alarm)
+        if event is None:
+            _LOGGER.debug("Alarm without an entity: %s", describe(alarm))
+            return
+        if _is_replay(alarm, opened, clock_ahead):
+            _LOGGER.debug("Alarm of before, left out: %s", describe(alarm))
+            return
+        _LOGGER.debug("Intercom event: %s, from %s", event, describe(alarm))
+        async_dispatcher_send(
+            self.hass, SIGNAL_EVENT.format(entry_id=self.entry.entry_id), event
+        )
 
     @callback
     def _set_connected(self, state: bool) -> None:
@@ -131,60 +150,35 @@ class IntercomCoordinator:
             self.hass, SIGNAL_CONNECTION.format(entry_id=self.entry.entry_id), state
         )
 
-    # ---- message handling ------------------------------------------------
+    # ---- commands: each raises HikvisionError when the device refuses ------
 
-    @callback
-    def _handle_message(self, data: dict[str, Any]) -> None:
-        mtype = data.get("type")
-        if mtype == "event":
-            event = data.get("event")
-            _LOGGER.debug("Intercom event: %s", data)
-            if event == "call_status":
-                self.data["call_status"] = data.get("status", "idle")
-            async_dispatcher_send(
-                self.hass, SIGNAL_EVENT.format(entry_id=self.entry.entry_id), data
-            )
-        elif mtype == "status":
-            self.data["device"] = data.get("device", {})
-            if "call_status" in data:
-                self.data["call_status"] = data["call_status"]
-            async_dispatcher_send(
-                self.hass,
-                SIGNAL_EVENT.format(entry_id=self.entry.entry_id),
-                {"event": "status", **data},
-            )
-        elif mtype == "result":
-            rid = data.get("id")
-            fut = self._pending.pop(rid, None)
-            if fut and not fut.done():
-                fut.set_result(data)
+    async def async_unlock(self, door: int) -> None:
+        """Pulse the relay of a door."""
+        await self._intercom.open_door(door)
 
-    def _fail_pending(self, err: Exception) -> None:
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(err)
-        self._pending.clear()
+    async def async_answer(self) -> None:
+        """Answer the call that rings."""
+        await self._call.answer_call()
 
-    # ---- outbound --------------------------------------------------------
+    async def async_reject(self) -> None:
+        """Refuse the call that rings."""
+        await self._call.reject_call()
 
-    async def _send_raw(self, payload: dict[str, Any]) -> None:
-        if self._ws is None or self._ws.closed:
-            raise ConnectionError("bridge not connected")
-        await self._ws.send_json(payload)
+    async def async_hangup(self) -> None:
+        """End the call in progress."""
+        await self._call.hang_up()
 
-    async def async_command(
-        self, command: str, timeout: float = 10.0, **params: Any
-    ) -> dict[str, Any]:
-        """Send a command to the bridge and await its result."""
-        self._req_id += 1
-        rid = self._req_id
-        fut: asyncio.Future = self.hass.loop.create_future()
-        self._pending[rid] = fut
-        try:
-            await self._send_raw(
-                {"type": "command", "id": rid, "command": command, **params}
-            )
-            return await asyncio.wait_for(fut, timeout)
-        except (ConnectionError, asyncio.TimeoutError) as err:
-            self._pending.pop(rid, None)
-            raise err
+    async def async_reboot(self) -> None:
+        """Restart the station."""
+        await self.device.system.reboot()
+
+
+def _is_replay(alarm: Any, opened: datetime, clock_ahead: timedelta | None) -> bool:
+    """Tell whether an alarm happened before the channel opened, by the device's clock."""
+    frame = getattr(alarm, "event", None)
+    if frame is not None and frame.replayed:
+        return True
+    stamp = frame.device_time if frame is not None else getattr(alarm, "time", None)
+    if stamp is None or clock_ahead is None:
+        return False
+    return stamp.replace(tzinfo=UTC) - clock_ahead < opened - REPLAY_TOLERANCE

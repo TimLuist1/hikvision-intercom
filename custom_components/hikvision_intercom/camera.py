@@ -7,7 +7,7 @@ from urllib.parse import quote
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.components.ffmpeg import async_get_image
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_info import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import HikvisionConfigEntry
@@ -61,12 +61,11 @@ class IntercomCamera(Camera):
         self._attr_unique_id = f"{host}_camera_{channel}"
         self._attr_name = suffix
         self._attr_entity_registry_enabled_default = is_main
-        device = coordinator.data.get("device", {})
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, host)},
             name=entry.title,
             manufacturer="Hikvision",
-            model=device.get("model", "2-Wire Video Intercom"),
+            model=coordinator.device.identity.model or "2-Wire Video Intercom",
         )
         self._rtsp_url = self._build_rtsp_url(entry, channel)
 
