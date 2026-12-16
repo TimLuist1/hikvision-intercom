@@ -3,6 +3,7 @@
   "name": "Hikvision Intercom (2-Wire)",
   "codeowners": ["@TimLuist1"],
   "config_flow": true,
+  "dependencies": ["ffmpeg"],
   "documentation": "https://github.com/TimLuist1/hikvision-intercom",
   "integration_type": "device",
   "iot_class": "local_push",
